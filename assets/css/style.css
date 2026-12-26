@@ -1277,3 +1277,36 @@ select {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
+
+.badge-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.jump-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--red-soft);
+  color: var(--red);
+  white-space: nowrap;
+}
+
+.conf-badge.LOW {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.warning-box {
+  background: rgba(245, 176, 65, 0.1);
+  color: var(--amber);
+  border-radius: 8px;
+  padding: 6px 9px;
+  font-size: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}

@@ -2,7 +2,7 @@ window.SupabaseClient = (function () {
     const PAGE_SIZE = 1000;
     const MAX_PAGES = 20;
 
-    async function fetchAllRecords(lookbackDays = 30) {
+    function getClientConfig() {
         const cfg = window.APP_CONFIG;
         const baseUrl = (cfg.SUPABASE_URL || "").trim().replace(/\/+$/, "");
         const key = (cfg.SUPABASE_PUBLISHABLE_KEY || "").trim();
@@ -11,7 +11,6 @@ window.SupabaseClient = (function () {
             throw new Error("Chưa cấu hình SUPABASE_PUBLISHABLE_KEY trong assets/js/config.js");
         }
 
-        const cutoffMs = Date.now() - lookbackDays * 24 * 60 * 60 * 1000;
         const headers = {
             apikey: key,
             Accept: "application/json"
@@ -19,7 +18,12 @@ window.SupabaseClient = (function () {
         if (key.startsWith("eyJ")) {
             headers.Authorization = `Bearer ${key}`;
         }
+        return { baseUrl, headers };
+    }
 
+    async function fetchAllRecords(lookbackDays = 30) {
+        const { baseUrl, headers } = getClientConfig();
+        const cutoffMs = Date.now() - lookbackDays * 24 * 60 * 60 * 1000;
         const records = [];
         let offset = 0;
 
@@ -61,19 +65,45 @@ window.SupabaseClient = (function () {
         return records;
     }
 
-    return { fetchAllRecords };
+    async function fetchAnalyticsSnapshots() {
+        const { baseUrl, headers } = getClientConfig();
+        const queryParts = [
+            "select=range_key,range_label,sort_order,payload,updated_at",
+            "order=sort_order.asc"
+        ];
+        const endpoint = `${baseUrl}/rest/v1/market_analytics_snapshot?${queryParts.join("&")}`;
+
+        const resp = await fetch(endpoint, { method: "GET", headers });
+        if (!resp.ok) {
+            return [];
+        }
+
+        const rows = await resp.json();
+        if (!Array.isArray(rows)) return [];
+
+        return rows
+            .filter((r) => r && r.range_key && r.payload)
+            .map((r) => ({
+                rangeKey: String(r.range_key),
+                rangeLabel: String(r.range_label || r.range_key),
+                sortOrder: Number(r.sort_order) || 0,
+                payload: typeof r.payload === "string" ? JSON.parse(r.payload) : r.payload,
+                updatedAt: r.updated_at || null
+            }));
+    }
+
+    return { fetchAllRecords, fetchAnalyticsSnapshots };
 })();
 
 /**
- * Lưu bộ nhớ đệm bảng giá trong trình duyệt bằng IndexedDB (chứa được hàng chục nghìn bản ghi,
- * không sợ tràn giới hạn 5MB của localStorage), có fallback sang localStorage nếu bị chặn.
+ * Lưu bộ nhớ đệm bảng giá + gói phân tích của Admin vào IndexedDB (fallback localStorage).
  */
 window.LocalRecordCache = (function () {
     const DB_NAME = "DeltaMarketTrackerCacheDB";
     const DB_VERSION = 1;
     const STORE_NAME = "snapshots";
-    const SNAPSHOT_KEY = "latest_ammo_records_v1";
-    const LS_FALLBACK_KEY = "dmt_records_cache_fallback_v1";
+    const SNAPSHOT_KEY = "latest_ammo_records_v2";
+    const LS_FALLBACK_KEY = "dmt_records_cache_fallback_v2";
 
     function openDb() {
         return new Promise((resolve, reject) => {
@@ -118,10 +148,11 @@ window.LocalRecordCache = (function () {
         }));
     }
 
-    async function save(records, savedAtMs) {
+    async function save(records, analyticsSnapshots, savedAtMs) {
         const payload = {
             savedAtMs: savedAtMs || Date.now(),
-            packed: packRecords(records)
+            packed: packRecords(records),
+            analyticsSnapshots: Array.isArray(analyticsSnapshots) ? analyticsSnapshots : []
         };
         try {
             const db = await openDb();
@@ -156,6 +187,7 @@ window.LocalRecordCache = (function () {
             if (data && Array.isArray(data.packed)) {
                 return {
                     records: unpackRecords(data.packed),
+                    analyticsSnapshots: Array.isArray(data.analyticsSnapshots) ? data.analyticsSnapshots : [],
                     savedAtMs: Number(data.savedAtMs) || 0
                 };
             }
@@ -166,6 +198,7 @@ window.LocalRecordCache = (function () {
             if (raw && Array.isArray(raw.packed)) {
                 return {
                     records: unpackRecords(raw.packed),
+                    analyticsSnapshots: Array.isArray(raw.analyticsSnapshots) ? raw.analyticsSnapshots : [],
                     savedAtMs: Number(raw.savedAtMs) || 0
                 };
             }
