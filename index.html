@@ -1,0 +1,570 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#0F1318" />
+    <title>DeltaMarketTracker — Theo dõi giá đạn</title>
+    <link rel="stylesheet" href="assets/css/style.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <!-- SIDEBAR TRÁI CHO PC (Bảng giá + Phân tích ở trên, Cài đặt ở cạnh dưới) -->
+      <aside class="pc-sidebar" aria-label="Điều hướng chính">
+        <div class="sidebar-top">
+          <div class="brand-box">
+            <div class="brand-icon">DM</div>
+            <div class="brand-text">
+              <div class="brand-title">DeltaMarket</div>
+              <div class="brand-sub">Tracker • Read-only</div>
+            </div>
+          </div>
+
+          <nav class="sidebar-nav">
+            <button class="nav-btn active" data-tab="prices">
+              <span class="nav-ico" aria-hidden="true">☰</span>
+              <span>Bảng giá</span>
+            </button>
+            <button class="nav-btn" data-tab="analytics">
+              <span class="nav-ico" aria-hidden="true">✦</span>
+              <span>Phân tích</span>
+            </button>
+          </nav>
+        </div>
+
+        <div class="sidebar-bottom">
+          <div class="sync-pill" id="pcSyncPill">
+            <div class="sync-pill-row">
+              <span class="sync-dot" id="pcSyncDot"></span>
+              <span id="pcSyncText">Đang tải dữ liệu...</span>
+            </div>
+            <button
+              class="btn-sync-mini"
+              id="pcReloadBtn"
+              title="Cập nhật dữ liệu ngay"
+            >
+              ↻ Tải lại dữ liệu
+            </button>
+          </div>
+
+          <button class="nav-btn nav-btn-bottom" data-tab="settings">
+            <span class="nav-ico" aria-hidden="true">⚙</span>
+            <span>Cài đặt</span>
+          </button>
+        </div>
+      </aside>
+
+      <!-- VÙNG NỘI DUNG CHÍNH -->
+      <div class="main-column">
+        <!-- Header cho Mobile (hoặc khi vào trang Chi tiết đạn) -->
+        <header class="top-header" id="topHeader">
+          <div class="top-header-left">
+            <button class="icon-btn hidden" id="backBtn" aria-label="Quay lại">
+              ←
+            </button>
+            <div class="header-title-wrap">
+              <h1 class="header-title" id="headerTitle">DeltaMarketTracker</h1>
+              <div class="header-sub" id="headerSub">
+                Tự cập nhật mỗi 30 phút
+              </div>
+            </div>
+          </div>
+          <div class="top-header-right">
+            <button
+              class="icon-btn"
+              id="mobileReloadBtn"
+              title="Tải lại dữ liệu"
+              aria-label="Tải lại"
+            >
+              ↻
+            </button>
+            <button
+              class="icon-btn hidden"
+              id="helpBtn"
+              title="Hướng dẫn"
+              aria-label="Hướng dẫn"
+            >
+              ?
+            </button>
+          </div>
+        </header>
+
+        <main class="content-area">
+          <!-- TAB 1: BẢNG GIÁ -->
+          <section id="view-prices" class="view-section active">
+            <div class="toolbar-card">
+              <div class="search-wrap">
+                <span class="search-ico">🔍</span>
+                <input
+                  type="text"
+                  id="searchInput"
+                  class="text-input"
+                  placeholder="Tìm tên đạn hoặc cỡ đạn (VD: M855A1, 7.62...)"
+                  autocomplete="off"
+                />
+                <button
+                  class="clear-btn hidden"
+                  id="clearSearchBtn"
+                  aria-label="Xóa tìm kiếm"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div class="chip-row">
+                <button class="chip active" data-filter="all">Tất cả</button>
+                <button class="chip" data-filter="starred">
+                  ★ Đang theo dõi
+                </button>
+                <select
+                  id="sortSelect"
+                  class="sort-select"
+                  aria-label="Sắp xếp"
+                >
+                  <option value="latest">Mới cập nhật</option>
+                  <option value="price_desc">Giá cao → thấp</option>
+                  <option value="price_asc">Giá thấp → cao</option>
+                  <option value="spread_desc">Biên độ lời cao</option>
+                  <option value="name_asc">Tên A → Z</option>
+                </select>
+              </div>
+
+              <div class="status-strip" id="priceStatusStrip">
+                <span id="totalAmmoBadge">0 loại đạn</span>
+                <span id="lastUpdateInline">Chưa đồng bộ</span>
+              </div>
+            </div>
+
+            <div id="ammoListContainer" class="ammo-grid"></div>
+          </section>
+
+          <!-- TAB 2: PHÂN TÍCH THỐNG KÊ (KHÔNG AI CHAT) -->
+          <section id="view-analytics" class="view-section">
+            <div class="toolbar-card">
+              <div class="section-head-row">
+                <div>
+                  <h2 class="card-title">Thống kê thị trường</h2>
+                  <p class="card-sub">
+                    Phân tích biên độ đáy/đỉnh sau khi trừ phí sàn
+                  </p>
+                </div>
+                <span class="badge-amber" id="analyticsFeeBadge"
+                  >Phí: 14.0%</span
+                >
+              </div>
+              <div class="chip-row" id="analyticsRangeRow">
+                <button class="chip active" data-days="7">7 ngày</button>
+                <button class="chip" data-days="14">14 ngày</button>
+                <button class="chip" data-days="30">30 ngày</button>
+              </div>
+            </div>
+
+            <div class="kpi-grid" id="analyticsKpiGrid"></div>
+            <div id="analyticsRankingContainer" class="analytics-list"></div>
+          </section>
+
+          <!-- TAB 3: CÀI ĐẶT (CHỈ GIỮ CÀI ĐẶT PHÙ HỢP BẢN WEB) -->
+          <section id="view-settings" class="view-section">
+            <div class="settings-stack">
+              <!-- Phí bán ra -->
+              <div class="card">
+                <div class="card-head">
+                  <span class="card-ico amber">🧮</span>
+                  <div>
+                    <h2 class="card-title">Phí bán ra</h2>
+                    <p class="card-sub">
+                      Áp dụng cho thống kê biên độ lời (13.0% – 14.0%)
+                    </p>
+                  </div>
+                  <strong class="fee-value" id="feeDisplayValue">14.0%</strong>
+                </div>
+                <input
+                  type="range"
+                  id="feeSlider"
+                  class="range-slider"
+                  min="13.0"
+                  max="14.0"
+                  step="0.1"
+                  value="14.0"
+                />
+                <div class="range-labels">
+                  <span>13.0%</span>
+                  <span>14.0%</span>
+                </div>
+              </div>
+
+              <!-- Trạng thái đồng bộ Database -->
+              <div class="card">
+                <div class="card-head">
+                  <span class="card-ico green">☁</span>
+                  <div>
+                    <h2 class="card-title">Đồng bộ dữ liệu (Read-only)</h2>
+                    <p class="card-sub">
+                      Tự động cập nhật 30 phút/lần hoặc khi bấm Tải lại
+                    </p>
+                  </div>
+                </div>
+                <div class="info-list">
+                  <div class="info-row">
+                    <span>Nguồn dữ liệu</span>
+                    <strong class="text-green">Supabase Database</strong>
+                  </div>
+                  <div class="info-row">
+                    <span>Tổng bản ghi (30 ngày)</span>
+                    <strong id="settingsRecordCount">0</strong>
+                  </div>
+                  <div class="info-row">
+                    <span>Cập nhật gần nhất</span>
+                    <strong id="settingsLastSync">Chưa đồng bộ</strong>
+                  </div>
+                  <div class="info-row">
+                    <span>Tự cập nhật kế tiếp</span>
+                    <strong id="settingsNextSync">--:--</strong>
+                  </div>
+                </div>
+                <button class="btn-primary full-width" id="settingsReloadBtn">
+                  ↻ Tải lại dữ liệu từ Database ngay
+                </button>
+              </div>
+
+              <!-- Thông tin ứng dụng -->
+              <div class="card">
+                <div class="card-head">
+                  <span class="card-ico cyan">ⓘ</span>
+                  <div>
+                    <h2 class="card-title">Thông tin ứng dụng</h2>
+                    <p class="card-sub">
+                      Phiên bản Web đồng bộ trực tiếp từ App
+                    </p>
+                  </div>
+                </div>
+                <div class="info-list">
+                  <div class="info-row">
+                    <span>Ứng dụng</span>
+                    <strong>DeltaMarketTracker Web</strong>
+                  </div>
+                  <div class="info-row">
+                    <span>Nhà phát triển</span>
+                    <strong>Duy Bình</strong>
+                  </div>
+                  <div class="info-row">
+                    <span>Chế độ</span>
+                    <strong>Chỉ xem & Tính toán</strong>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- TRANG CHI TIẾT 1 LOẠI ĐẠN -->
+          <section id="view-detail" class="view-section">
+            <div class="detail-layout">
+              <!-- Cột trái trên PC: Tổng quan + Đồ thị + Lịch sử -->
+              <div class="detail-col-main">
+                <!-- Thẻ tổng quan -->
+                <div class="card">
+                  <div class="detail-header-row">
+                    <div>
+                      <h2 class="detail-ammo-name" id="detailAmmoName">--</h2>
+                      <p class="card-sub" id="detailAmmoMeta">--</p>
+                    </div>
+                    <button
+                      class="star-btn"
+                      id="detailStarBtn"
+                      title="Theo dõi đỉnh/đáy"
+                    >
+                      ☆
+                    </button>
+                  </div>
+
+                  <div class="watch-banner hidden" id="detailWatchBanner"></div>
+
+                  <div class="stat-strip">
+                    <div class="stat-cell">
+                      <div class="stat-val text-green" id="statMin">0</div>
+                      <div class="stat-lbl">Thấp nhất</div>
+                    </div>
+                    <div class="stat-cell">
+                      <div class="stat-val" id="statAvg">0</div>
+                      <div class="stat-lbl">Trung bình</div>
+                    </div>
+                    <div class="stat-cell">
+                      <div class="stat-val text-amber" id="statMax">0</div>
+                      <div class="stat-lbl">Đỉnh lịch sử</div>
+                    </div>
+                    <div class="stat-cell">
+                      <div class="stat-val text-cyan" id="statLatest">0</div>
+                      <div class="stat-lbl">Mới nhất</div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Đồ thị tương tác -->
+                <div class="card">
+                  <div class="card-head">
+                    <span class="card-ico green">📈</span>
+                    <div>
+                      <h3 class="card-title" id="chartTitle">
+                        Biểu đồ biến động theo ngày & giờ
+                      </h3>
+                      <p class="card-sub">
+                        Kéo ngang hoặc chạm trên đồ thị để soi giá (tự cập nhật
+                        Giá mua dự kiến)
+                      </p>
+                    </div>
+                  </div>
+
+                  <div class="chip-row" id="detailRangeRow">
+                    <button class="chip" data-days="7">7 ngày</button>
+                    <button class="chip" data-days="14">14 ngày</button>
+                    <button class="chip active" data-days="30">30 ngày</button>
+                  </div>
+
+                  <div class="chip-row scrollable" id="detailDayChips"></div>
+
+                  <!-- Thanh thông tin điểm đang kéo -->
+                  <div class="inspect-banner hidden" id="inspectBanner">
+                    <button
+                      class="step-btn"
+                      id="stepPrevBtn"
+                      aria-label="Điểm trước"
+                    >
+                      ‹
+                    </button>
+                    <div class="inspect-mid">
+                      <div class="inspect-top-line">
+                        <strong class="text-cyan" id="inspectTime">--</strong>
+                        <strong class="text-amber" id="inspectPrice">0</strong>
+                      </div>
+                      <div class="inspect-diff" id="inspectDiff">--</div>
+                    </div>
+                    <button
+                      class="step-btn"
+                      id="stepNextBtn"
+                      aria-label="Điểm sau"
+                    >
+                      ›
+                    </button>
+                    <button
+                      class="step-btn"
+                      id="clearInspectBtn"
+                      aria-label="Đóng"
+                    >
+                      ✕
+                    </button>
+                  </div>
+
+                  <div class="chart-wrap">
+                    <canvas id="priceChartCanvas"></canvas>
+                  </div>
+
+                  <div class="chart-legend-row">
+                    <span class="text-green" id="chartMinLegend"></span>
+                    <span class="text-amber" id="chartMaxLegend"></span>
+                  </div>
+                </div>
+
+                <!-- Lịch sử quét gần đây (chỉ xem) -->
+                <div class="card">
+                  <div class="section-head-row">
+                    <div>
+                      <h3 class="card-title" id="historyTitle">
+                        Lịch sử quét gần đây
+                      </h3>
+                      <p class="card-sub">Dữ liệu đồng bộ chỉ xem</p>
+                    </div>
+                  </div>
+                  <div id="detailHistoryList" class="history-list"></div>
+                </div>
+              </div>
+
+              <!-- Cột phải trên PC: Dự đoán tăng giảm AI + Máy tính lợi nhuận nhanh -->
+              <div class="detail-col-side">
+                <!-- Dự đoán tăng giảm AI (+1h, +3h, +6h & T2-CN — KHÔNG hiện ô API Key) -->
+                <div class="card">
+                  <div class="card-head">
+                    <span class="card-ico amber">✦</span>
+                    <div style="flex: 1">
+                      <h3 class="card-title">
+                        Dự đoán AI (Giờ & Thứ trong tuần)
+                      </h3>
+                      <p class="card-sub">
+                        Dự đoán xu hướng tăng/giảm • Cache 30 phút
+                      </p>
+                    </div>
+                    <button
+                      class="icon-btn hidden"
+                      id="aiRefreshBtn"
+                      title="Phân tích lại"
+                    >
+                      ↻
+                    </button>
+                  </div>
+
+                  <div id="aiForecastContainer">
+                    <button class="btn-primary full-width" id="aiRequestBtn">
+                      ✦ Phân tích AI: 1h • 3h • 6h & T2 – CN
+                    </button>
+                  </div>
+                  <div class="error-text hidden" id="aiErrorText"></div>
+                </div>
+
+                <!-- Máy tính lợi nhuận nhanh -->
+                <div class="card">
+                  <div class="card-head">
+                    <span class="card-ico amber">🧮</span>
+                    <div>
+                      <h3 class="card-title">Máy tính lợi nhuận nhanh</h3>
+                      <p class="card-sub">
+                        Tự nhảy theo điểm kéo đồ thị hoặc nhập tùy chỉnh
+                      </p>
+                    </div>
+                  </div>
+
+                  <div class="calc-inputs">
+                    <label class="field-group">
+                      <span>Giá mua dự kiến</span>
+                      <input
+                        type="number"
+                        id="calcBuyPrice"
+                        class="text-input"
+                        inputmode="numeric"
+                        min="0"
+                        placeholder="0"
+                      />
+                    </label>
+                    <label class="field-group">
+                      <span>Số lượng viên</span>
+                      <input
+                        type="number"
+                        id="calcQty"
+                        class="text-input"
+                        inputmode="numeric"
+                        min="0"
+                        value="120"
+                      />
+                    </label>
+                  </div>
+
+                  <div class="chip-row scrollable" id="calcPresetChips">
+                    <button class="chip" id="presetLatestBtn">
+                      Giá mới nhất
+                    </button>
+                    <button class="chip" id="presetMinBtn">
+                      Giá đáy lịch sử
+                    </button>
+                    <button class="chip" data-qty="60">60v</button>
+                    <button class="chip" data-qty="120">120v</button>
+                    <button class="chip" data-qty="300">300v</button>
+                    <button class="chip" data-qty="600">600v</button>
+                  </div>
+
+                  <div class="divider"></div>
+
+                  <div class="info-row">
+                    <span>Tổng vốn bỏ ra</span>
+                    <strong id="calcTotalCapital">0</strong>
+                  </div>
+
+                  <div class="fee-box-grid">
+                    <div class="fee-box">
+                      <div class="fee-box-title">Phí sàn 13%</div>
+                      <div class="fee-lbl">Hòa vốn tối thiểu</div>
+                      <div class="fee-big" id="calcBe13">0</div>
+                      <div class="divider-soft"></div>
+                      <div class="fee-lbl" id="calcPeakLbl13">
+                        Lãi nếu bán đỉnh
+                      </div>
+                      <div class="fee-big" id="calcProfit13">0</div>
+                      <div class="fee-sub" id="calcRoi13">0/viên • ROI 0%</div>
+                    </div>
+                    <div class="fee-box">
+                      <div class="fee-box-title">Phí sàn 14%</div>
+                      <div class="fee-lbl">Hòa vốn tối thiểu</div>
+                      <div class="fee-big" id="calcBe14">0</div>
+                      <div class="divider-soft"></div>
+                      <div class="fee-lbl" id="calcPeakLbl14">
+                        Lãi nếu bán đỉnh
+                      </div>
+                      <div class="fee-big" id="calcProfit14">0</div>
+                      <div class="fee-sub" id="calcRoi14">0/viên • ROI 0%</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </main>
+      </div>
+
+      <!-- BOTTOM NAVIGATION CHO MOBILE (giống hệt App Android) -->
+      <nav
+        class="mobile-bottom-nav"
+        id="mobileBottomNav"
+        aria-label="Điều hướng di động"
+      >
+        <button class="mnav-btn active" data-tab="prices">
+          <span class="mnav-ico">☰</span>
+          <span>Bảng giá</span>
+        </button>
+        <button class="mnav-btn" data-tab="analytics">
+          <span class="mnav-ico">✦</span>
+          <span>Phân tích</span>
+        </button>
+        <button class="mnav-btn" data-tab="settings">
+          <span class="mnav-ico">⚙</span>
+          <span>Cài đặt</span>
+        </button>
+      </nav>
+    </div>
+
+    <!-- MODAL HƯỚNG DẪN -->
+    <div class="modal-backdrop hidden" id="helpModal">
+      <div class="modal-box">
+        <div class="modal-head">
+          <h3>Hướng dẫn sử dụng</h3>
+          <button class="icon-btn" id="closeHelpBtn">✕</button>
+        </div>
+        <div class="modal-body">
+          <p>
+            <strong class="text-green">1. Dữ liệu đồng bộ tự động:</strong>
+            Trang web đọc trực tiếp từ Database chung, tự cập nhật mỗi 30 phút
+            hoặc ngay khi bạn bấm nút <strong>↻ Tải lại</strong>.
+          </p>
+          <p>
+            <strong class="text-green">2. Biểu đồ & Tính lợi nhuận:</strong>
+            Chạm hoặc kéo ngang trên đồ thị để soi giá từng khung giờ. Ô
+            <em>Giá mua dự kiến</em> sẽ tự nhảy theo điểm bạn kéo (vẫn gõ tay
+            tùy chỉnh bình thường).
+          </p>
+          <p>
+            <strong class="text-green">3. Dự đoán AI:</strong> Trong trang chi
+            tiết từng loại đạn, bấm nút phân tích để xem dự đoán xu hướng +1h,
+            +3h, +6h và chiến lược theo thứ T2 – CN.
+          </p>
+          <p>
+            <strong class="text-green">4. Đánh dấu theo dõi (★):</strong> Bấm
+            ngôi sao ở loại đạn bạn quan tâm để lọc nhanh và xem gợi ý khung giờ
+            đáy/đỉnh.
+          </p>
+        </div>
+        <div class="modal-foot">
+          <button class="btn-primary" id="okHelpBtn">Đã hiểu</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- TOAST THÔNG BÁO -->
+    <div class="toast hidden" id="toastBox"></div>
+
+    <!-- SCRIPTS -->
+    <script src="assets/js/config.js"></script>
+    <script src="assets/js/supabase.js"></script>
+    <script src="assets/js/analytics.js"></script>
+    <script src="assets/js/chart.js"></script>
+    <script src="assets/js/app.js"></script>
+  </body>
+</html>
