@@ -11,6 +11,8 @@
   const appState = {
     allRecords: [],
     lastSyncMs: 0,
+    cachedAtMs: 0,
+    isShowingCache: false,
     nextSyncMs: 0,
     isSyncing: false,
     activeTab: "prices",
@@ -19,10 +21,10 @@
     filterMode: "all", // all | starred
     sortMode: "latest",
     analyticsDays: 7,
+    analyticsFilter: "all", // all | check | profitable | reliable
     marketFee: loadMarketFee(),
     starredSet: loadStarredSet(),
 
-    // Trạng thái trang chi tiết
     currentAmmoName: null,
     detailRangeDays: 30,
     detailSpecificDate: null,
@@ -61,16 +63,20 @@
       "totalAmmoBadge",
       "lastUpdateInline",
       "ammoListContainer",
+      "analyticsTitle",
       "analyticsFeeBadge",
       "analyticsRangeRow",
+      "analyticsFilterRow",
       "analyticsKpiGrid",
       "analyticsRankingContainer",
       "feeDisplayValue",
       "feeSlider",
       "settingsRecordCount",
+      "settingsCacheStatus",
       "settingsLastSync",
       "settingsNextSync",
       "settingsReloadBtn",
+      "settingsClearCacheBtn",
       "detailAmmoName",
       "detailAmmoMeta",
       "detailStarBtn",
@@ -192,25 +198,58 @@
     }, 2800);
   }
 
-  // ================= ĐỒNG BỘ SUPABASE & AUTO 30 PHÚT =================
+  // ================= NẠP CACHE TỨC THÌ & ĐỒNG BỘ SUPABASE =================
+  async function hydrateFromCache() {
+    if (!window.LocalRecordCache) return;
+    const cached = await window.LocalRecordCache.load();
+    if (
+      cached &&
+      cached.records.length > 0 &&
+      appState.allRecords.length === 0
+    ) {
+      appState.allRecords = cached.records;
+      appState.cachedAtMs = cached.savedAtMs;
+      appState.lastSyncMs = cached.savedAtMs;
+      appState.isShowingCache = true;
+      renderAllVisibleViews();
+      updateSyncIndicators(
+        cached.savedAtMs
+          ? `Đệm ${A.formatHourMin(cached.savedAtMs)} • Đang cập nhật...`
+          : "Đang cập nhật dữ liệu mới...",
+        "busy",
+      );
+    }
+  }
+
   async function syncData(isManual = false) {
     if (appState.isSyncing) return;
     appState.isSyncing = true;
-    updateSyncIndicators("Đang tải dữ liệu...", "busy");
+
+    const busyLabel =
+      appState.allRecords.length > 0
+        ? "Đang làm mới dữ liệu..."
+        : "Đang tải dữ liệu...";
+    updateSyncIndicators(busyLabel, "busy");
 
     try {
       const records = await window.SupabaseClient.fetchAllRecords(
         CFG.LOOKBACK_DAYS,
       );
+      const now = Date.now();
       appState.allRecords = records;
-      appState.lastSyncMs = Date.now();
-      appState.nextSyncMs = appState.lastSyncMs + CFG.AUTO_SYNC_INTERVAL_MS;
+      appState.lastSyncMs = now;
+      appState.cachedAtMs = now;
+      appState.isShowingCache = false;
+      appState.nextSyncMs = now + CFG.AUTO_SYNC_INTERVAL_MS;
 
-      const timeStr = A.formatHourMin(appState.lastSyncMs);
-      updateSyncIndicators(`Cập nhật ${timeStr}`, "ok");
+      if (window.LocalRecordCache) {
+        window.LocalRecordCache.save(records, now);
+      }
+
+      updateSyncIndicators(`Cập nhật ${A.formatHourMin(now)}`, "ok");
       scheduleAutoSync();
-
       renderAllVisibleViews();
+
       if (isManual) {
         showToast(
           `Đã cập nhật ${A.formatNumber(records.length)} bản ghi mới nhất`,
@@ -218,11 +257,17 @@
       }
     } catch (err) {
       console.error("Supabase sync error:", err);
-      updateSyncIndicators("Lỗi kết nối DB", "err");
-      if (isManual || appState.allRecords.length === 0) {
+      if (appState.allRecords.length > 0) {
+        updateSyncIndicators(
+          `Ngoại tuyến (lưu tạm ${A.formatHourMin(appState.cachedAtMs || appState.lastSyncMs)})`,
+          "err",
+        );
+        if (isManual) {
+          showToast("Không thể kết nối DB — đang hiển thị dữ liệu lưu tạm");
+        }
+      } else {
+        updateSyncIndicators("Lỗi kết nối DB", "err");
         showToast(err.message || "Không thể tải dữ liệu từ Database");
-      }
-      if (appState.allRecords.length === 0) {
         renderPriceList();
       }
     } finally {
@@ -250,9 +295,20 @@
       el.mobileReloadBtn.classList.toggle("spinning", status === "busy");
     }
     if (el.lastUpdateInline) {
-      el.lastUpdateInline.textContent = appState.lastSyncMs
-        ? `Cập nhật: ${A.formatDateTime(appState.lastSyncMs)}`
-        : text;
+      if (appState.isShowingCache && appState.cachedAtMs) {
+        el.lastUpdateInline.textContent = `Dữ liệu lưu tạm (${A.formatDateTime(appState.cachedAtMs)})`;
+      } else if (appState.lastSyncMs) {
+        el.lastUpdateInline.textContent = `Cập nhật: ${A.formatDateTime(appState.lastSyncMs)}`;
+      } else {
+        el.lastUpdateInline.textContent = text;
+      }
+    }
+    if (appState.activeTab !== "detail" && el.headerSub) {
+      if (appState.isShowingCache && appState.cachedAtMs) {
+        el.headerSub.textContent = `Đang xem lưu tạm (${A.formatHourMin(appState.cachedAtMs)}) • Tự đồng bộ 30p`;
+      } else if (appState.lastSyncMs) {
+        el.headerSub.textContent = `Cập nhật lúc ${A.formatHourMin(appState.lastSyncMs)} • Tự động 30p/lần`;
+      }
     }
     renderSettingsInfo();
   }
@@ -355,8 +411,11 @@
         return b.latestPrice - a.latestPrice;
       if (appState.sortMode === "price_asc")
         return a.latestPrice - b.latestPrice;
-      if (appState.sortMode === "spread_desc")
+      if (appState.sortMode === "spread_desc") {
+        if (b.confidence.rank !== a.confidence.rank)
+          return b.confidence.rank - a.confidence.rank;
         return b.roiPercent - a.roiPercent;
+      }
       if (appState.sortMode === "name_asc")
         return a.ammoName.localeCompare(b.ammoName);
       return 0;
@@ -414,7 +473,7 @@
                     <div class="ammo-card-bottom">
                         <span>Đáy: <strong class="text-green">${A.formatNumber(item.minPrice)}</strong></span>
                         <span>Đỉnh: <strong class="text-amber">${A.formatNumber(item.maxPrice)}</strong></span>
-                        <span>ROI: <strong class="${roiClass}">${item.roiPercent >= 0 ? "+" : ""}${item.roiPercent.toFixed(1)}%</strong></span>
+                        <span>ROI TB: <strong class="${roiClass}">${item.roiPercent >= 0 ? "+" : ""}${item.roiPercent.toFixed(1)}%</strong></span>
                     </div>
                 </article>
             `;
@@ -422,9 +481,10 @@
       .join("");
   }
 
-  // ================= TAB 2: PHÂN TÍCH THỐNG KÊ (KHÔNG AI CHAT) =================
+  // ================= TAB 2: PHÂN TÍCH THỐNG KÊ (KHỚP APP) =================
   function renderAnalyticsView() {
-    el.analyticsFeeBadge.textContent = `Phí: ${appState.marketFee.toFixed(1)}%`;
+    const feeText = appState.marketFee.toFixed(1);
+    el.analyticsFeeBadge.textContent = `Phí: ${feeText}%`;
 
     el.analyticsRangeRow.querySelectorAll(".chip").forEach((c) => {
       c.classList.toggle(
@@ -438,15 +498,24 @@
       appState.analyticsDays,
       appState.marketFee,
     );
+    el.analyticsTitle.textContent = `Thống kê lợi nhuận sau thuế (${report.rankedCount} loại)`;
+
+    // Hàng chip lọc giống App
+    el.analyticsFilterRow.innerHTML = `
+            <button class="chip ${appState.analyticsFilter === "all" ? "active" : ""}" data-af="all">Tất cả (${report.rankedCount})</button>
+            <button class="chip ${appState.analyticsFilter === "check" ? "active" : ""}" data-af="check">Cần kiểm tra (${report.needsCheckCount})</button>
+            <button class="chip ${appState.analyticsFilter === "profitable" ? "active" : ""}" data-af="profitable">Có lãi (${report.profitableCount})</button>
+            <button class="chip ${appState.analyticsFilter === "reliable" ? "active" : ""}" data-af="reliable">Tin cậy Cao/TB (${report.reliableCount})</button>
+        `;
 
     el.analyticsKpiGrid.innerHTML = `
             <div class="kpi-card">
-                <div class="kpi-val text-cyan">${A.formatNumber(report.distinctCount)}</div>
-                <div class="kpi-lbl">Loại đạn có dữ liệu</div>
+                <div class="kpi-val text-cyan">${A.formatNumber(report.rankedCount)}</div>
+                <div class="kpi-lbl">Loại đạn đủ khung giờ</div>
             </div>
             <div class="kpi-card">
                 <div class="kpi-val text-green">${report.profitableCount}</div>
-                <div class="kpi-lbl">Đạn có biên độ lời > 0%</div>
+                <div class="kpi-lbl">Đạn có lãi sau phí > 0%</div>
             </div>
             <div class="kpi-card">
                 <div class="kpi-val text-amber">${report.avgRoi >= 0 ? "+" : ""}${report.avgRoi.toFixed(1)}%</div>
@@ -458,34 +527,78 @@
             </div>
         `;
 
-    if (report.ranked.length === 0) {
+    let displayList = report.ranked;
+    if (appState.analyticsFilter === "check") {
+      displayList = displayList.filter((s) => s.needsCheck);
+    } else if (appState.analyticsFilter === "profitable") {
+      displayList = displayList.filter((s) => s.roiPercent > 0);
+    } else if (appState.analyticsFilter === "reliable") {
+      displayList = displayList.filter((s) => s.confidence.rank >= 2);
+    }
+
+    if (displayList.length === 0) {
       el.analyticsRankingContainer.innerHTML = `
-                <div class="empty-state">Chưa đủ dữ liệu (cần ít nhất 2 lần quét/loại đạn) trong ${appState.analyticsDays} ngày qua.</div>
+                <div class="empty-state">Không có loại đạn nào thuộc bộ lọc này trong ${appState.analyticsDays} ngày qua.</div>
             `;
       return;
     }
 
-    el.analyticsRankingContainer.innerHTML = report.ranked
-      .map((item, idx) => {
-        const pos = item.roiPercent > 0;
-        const hint = item.watchHint.hasValidPeakAndBottom
-          ? `Mua rẻ ~${String(item.watchHint.bestBuyHour).padStart(2, "0")}h • Bán đỉnh ~${String(item.watchHint.bestSellHour).padStart(2, "0")}h`
-          : "Chưa đủ khung giờ gợi ý";
+    el.analyticsRankingContainer.innerHTML = displayList
+      .map((item) => {
+        const pos = item.netSpreadProfit > 0;
+        const profitCls = pos ? "text-green" : "text-red";
+        const buyH = `${String(item.watchHint.bestBuyHour).padStart(2, "0")}:00`;
+        const sellH = `${String(item.watchHint.bestSellHour).padStart(2, "0")}:00`;
+        const pSign = item.netSpreadProfit > 0 ? "+" : "";
+        const rSign = item.roiPercent >= 0 ? "+" : "";
+        const p13Sign = item.profit13 > 0 ? "+" : "";
+        const p14Sign = item.profit14 > 0 ? "+" : "";
+
         return `
-                <article class="analytics-row" data-ammo="${escapeHtml(item.ammoName)}">
-                    <div class="section-head-row">
-                        <div style="min-width:0">
-                            <div class="ammo-name">#${idx + 1} ${escapeHtml(item.ammoName)}</div>
-                            <div class="ammo-meta">${hint}</div>
+                <article class="analytics-row ${item.needsCheck ? "anomaly-card" : ""}" data-ammo="${escapeHtml(item.ammoName)}">
+                    <div class="section-head-row" style="align-items:flex-start">
+                        <div style="min-width:0; flex:1">
+                            <div class="ammo-name">${escapeHtml(item.ammoName)}</div>
+                            <div class="ammo-meta">
+                                ${item.caliber ? `${escapeHtml(item.caliber)} • ` : ""}${item.recordCount} mẫu • Mới nhất: ${A.formatNumber(item.latestPrice)}
+                            </div>
                         </div>
-                        <span class="roi-pill ${pos ? "pos" : "neg"}">
-                            ${item.roiPercent >= 0 ? "+" : ""}${item.roiPercent.toFixed(1)}%
+                        <span class="conf-badge ${escapeHtml(item.confidence.level)}">
+                            ${escapeHtml(item.confidence.label)}
                         </span>
                     </div>
-                    <div class="ammo-card-bottom">
-                        <span>Đáy: <strong class="text-green">${A.formatNumber(item.minPrice)}</strong></span>
-                        <span>Đỉnh: <strong class="text-amber">${A.formatNumber(item.maxPrice)}</strong></span>
-                        <span>Lời/viên: <strong class="${pos ? "text-green" : "text-red"}">${item.netSpreadProfit >= 0 ? "+" : ""}${A.formatNumber(item.netSpreadProfit)}</strong></span>
+
+                    ${
+                      item.needsCheck
+                        ? `
+                        <div class="anomaly-tag">
+                            ⚠ Biến động bất thường (${item.delta > 0 ? "+" : ""}${A.formatNumber(item.delta)} so với lần quét trước)
+                        </div>
+                    `
+                        : ""
+                    }
+
+                    <div class="analytics-metrics-box">
+                        <div class="am-col">
+                            <span class="am-label text-green">🕒 Giờ mua</span>
+                            <span class="am-main">${buyH}</span>
+                            <span class="am-sub">TB ${A.formatNumber(item.watchHint.buyAvgRounded)} (${item.watchHint.buySampleCount}m)</span>
+                        </div>
+                        <div class="am-col">
+                            <span class="am-label text-amber">🕒 Giờ bán</span>
+                            <span class="am-main">${sellH}</span>
+                            <span class="am-sub">TB ${A.formatNumber(item.watchHint.sellAvgRounded)} (${item.watchHint.sellSampleCount}m)</span>
+                        </div>
+                        <div class="am-col right">
+                            <span class="am-label">Lãi sau phí ${feeText}%</span>
+                            <span class="am-main ${profitCls}">${pSign}${A.formatNumber(item.netSpreadProfit)}</span>
+                            <span class="am-sub ${profitCls}">ROI ${rSign}${item.roiPercent.toFixed(1)}%</span>
+                        </div>
+                    </div>
+
+                    <div class="analytics-foot-row">
+                        <span>Hòa vốn: <strong style="color:var(--text)">${A.formatNumber(item.breakEvenPrice)}</strong></span>
+                        <span>13%: ${p13Sign}${A.formatNumber(item.profit13)} (${item.roi13.toFixed(1)}%) | 14%: ${p14Sign}${A.formatNumber(item.profit14)} (${item.roi14.toFixed(1)}%)</span>
                     </div>
                 </article>
             `;
@@ -500,6 +613,9 @@
     el.settingsRecordCount.textContent = A.formatNumber(
       appState.allRecords.length,
     );
+    el.settingsCacheStatus.textContent = appState.cachedAtMs
+      ? `Đã lưu (${A.formatDateTime(appState.cachedAtMs)})`
+      : "Chưa lưu";
     el.settingsLastSync.textContent = appState.lastSyncMs
       ? A.formatDateTime(appState.lastSyncMs)
       : "Chưa đồng bộ";
@@ -553,7 +669,6 @@
     appState.detailMinPrice = minP;
     appState.detailMaxPrice = maxP;
 
-    // Lọc theo 7N/14N/30N
     const cutoff = Date.now() - appState.detailRangeDays * A.DAY_MS;
     const rangeAsc = recsDesc.filter((r) => r.timestamp >= cutoff).reverse();
 
@@ -584,7 +699,6 @@
       appState.selectedPointIndex = null;
     }
 
-    // Thẻ tổng quan
     el.detailAmmoName.textContent = ammoName;
     el.detailAmmoMeta.textContent = `${caliber ? `${caliber} • ` : ""}${recsDesc.length} lần quét • ${availableDateKeysDesc.length} ngày (${appState.detailRangeDays}N)`;
     el.statMin.textContent = A.formatNumber(minP);
@@ -593,7 +707,6 @@
     el.statLatest.textContent = A.formatNumber(latestP);
     renderDetailHeaderOnly();
 
-    // Bộ lọc đồ thị
     el.chartTitle.textContent = appState.detailSpecificDate
       ? `Biểu đồ ngày ${A.formatDayMonth(appState.detailSpecificDate)}`
       : `Biểu đồ biến động theo từng ngày & giờ (${appState.detailRangeDays} ngày)`;
@@ -623,7 +736,6 @@
       el.detailDayChips.innerHTML = "";
     }
 
-    // Min/Max trong khoảng đang xem
     let rangeMinRec = null;
     let rangeMaxRec = null;
     for (const rec of timeline.recordsAsc) {
@@ -640,7 +752,6 @@
 
     renderInspectBanner();
 
-    // Vẽ đồ thị sau 1 frame để lấy đúng kích thước Canvas
     requestAnimationFrame(() => {
       if (!chartInstance) {
         chartInstance = window.PriceTimelineChart.create(
@@ -658,13 +769,11 @@
       });
     });
 
-    // Máy tính lợi nhuận
     if (resetBuyPrice) {
       el.calcBuyPrice.value = latestP > 0 ? String(latestP) : "";
     }
     recalcProfit();
 
-    // Lịch sử quét gần đây
     el.historyTitle.textContent = `Lịch sử quét gần đây (${recsDesc.length} bản ghi)`;
     el.detailHistoryList.innerHTML = recsDesc
       .slice(0, 120)
@@ -681,7 +790,6 @@
       )
       .join("");
 
-    // Khung dự đoán AI (tự hiện cache nếu còn hạn 30p)
     renderAiSectionFromCache();
   }
 
@@ -692,7 +800,6 @@
     appState.selectedPointIndex = clamped;
 
     const rec = tl.recordsAsc[clamped];
-    // Tự động cập nhật Giá mua dự kiến theo điểm kéo trên đồ thị
     el.calcBuyPrice.value = String(rec.price);
     recalcProfit();
 
@@ -759,7 +866,7 @@
     el.calcRoi14.className = `fee-sub ${total14 > 0 ? "text-green" : "text-red"}`;
   }
 
-  // ================= DỰ ĐOÁN TĂNG GIẢM AI (GỌI /api/forecast GIẤU KEY) =================
+  // ================= DỰ ĐOÁN TĂNG GIẢM AI =================
   function getAiCacheKey(ammoName) {
     return STORAGE_KEYS.AI_PREFIX + starKey(ammoName);
   }
@@ -961,7 +1068,6 @@
 
   // ================= GẮN SỰ KIỆN =================
   function bindEvents() {
-    // Navigation PC + Mobile
     document.querySelectorAll(".nav-btn, .mnav-btn").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
@@ -970,13 +1076,20 @@
       switchTab(appState.previousTab || "prices"),
     );
 
-    // Reload buttons
     const triggerManualSync = () => syncData(true);
     el.pcReloadBtn.addEventListener("click", triggerManualSync);
     el.mobileReloadBtn.addEventListener("click", triggerManualSync);
     el.settingsReloadBtn.addEventListener("click", triggerManualSync);
 
-    // Search & filter
+    el.settingsClearCacheBtn.addEventListener("click", async () => {
+      if (window.LocalRecordCache) {
+        await window.LocalRecordCache.clear();
+      }
+      appState.cachedAtMs = 0;
+      renderSettingsInfo();
+      showToast("Đã xóa bộ nhớ đệm trên trình duyệt");
+    });
+
     el.searchInput.addEventListener("input", () => {
       appState.searchQuery = el.searchInput.value;
       el.clearSearchBtn.classList.toggle("hidden", !appState.searchQuery);
@@ -1010,7 +1123,6 @@
       renderPriceList();
     });
 
-    // Click card đạn hoặc ngôi sao
     el.ammoListContainer.addEventListener("click", (e) => {
       const starBtn = e.target.closest("[data-star-ammo]");
       if (starBtn) {
@@ -1022,11 +1134,17 @@
       if (card) openAmmoDetail(card.dataset.ammo);
     });
 
-    // Analytics range & row click
     el.analyticsRangeRow.addEventListener("click", (e) => {
       const chip = e.target.closest("[data-days]");
       if (!chip) return;
       appState.analyticsDays = Number(chip.dataset.days);
+      renderAnalyticsView();
+    });
+
+    el.analyticsFilterRow.addEventListener("click", (e) => {
+      const chip = e.target.closest("[data-af]");
+      if (!chip) return;
+      appState.analyticsFilter = chip.dataset.af;
       renderAnalyticsView();
     });
 
@@ -1035,13 +1153,11 @@
       if (row) openAmmoDetail(row.dataset.ammo);
     });
 
-    // Settings fee slider
     el.feeSlider.addEventListener("input", () => {
       saveMarketFee(parseFloat(el.feeSlider.value));
       renderSettingsInfo();
     });
 
-    // Detail controls
     el.detailStarBtn.addEventListener("click", () => {
       if (appState.currentAmmoName) toggleStar(appState.currentAmmoName);
     });
@@ -1081,7 +1197,6 @@
       if (chartInstance) chartInstance.update({ selectedIndex: null });
     });
 
-    // Calculator inputs & presets
     el.calcBuyPrice.addEventListener("input", recalcProfit);
     el.calcQty.addEventListener("input", recalcProfit);
 
@@ -1106,10 +1221,8 @@
       recalcProfit();
     });
 
-    // AI refresh
     el.aiRefreshBtn.addEventListener("click", () => requestAiForecast(true));
 
-    // Help modal
     el.helpBtn.addEventListener("click", () =>
       el.helpModal.classList.remove("hidden"),
     );
@@ -1120,7 +1233,6 @@
       if (e.target === el.helpModal) closeHelp();
     });
 
-    // Khi quay lại tab trình duyệt sau >30 phút thì tự đồng bộ lại
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible" && appState.lastSyncMs > 0) {
         if (Date.now() - appState.lastSyncMs >= CFG.AUTO_SYNC_INTERVAL_MS) {
@@ -1130,10 +1242,14 @@
     });
   }
 
-  function init() {
+  async function init() {
     cacheDom();
     renderSettingsInfo();
     bindEvents();
+
+    // 1. Hiện ngay dữ liệu lưu tạm từ lần mở trước (nếu có)
+    await hydrateFromCache();
+    // 2. Kéo dữ liệu mới nhất từ Supabase chạy ngầm và tự cập nhật
     syncData(false);
   }
 

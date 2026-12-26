@@ -1,5 +1,15 @@
 window.MarketAnalytics = (function () {
   const DAY_MS = 24 * 60 * 60 * 1000;
+  const PRICE_JUMP_ALERT_THRESHOLD = 1000;
+
+  // Ngưỡng phân loại độ tin cậy (khớp hiển thị App: 38-57 mẫu & 4m -> Trung bình)
+  const CONFIDENCE_RULES = {
+    HIGH_TOTAL_SAMPLES: 60,
+    HIGH_HOUR_SAMPLES: 5,
+    MEDIUM_TOTAL_SAMPLES: 15,
+    MEDIUM_HOUR_SAMPLES: 2,
+  };
+
   const WEEKDAY_LABELS = {
     1: "T2",
     2: "T3",
@@ -16,7 +26,7 @@ window.MarketAnalytics = (function () {
   }
 
   function toIsoDayOfWeek(date) {
-    const d = date.getDay(); // 0 = CN, 1 = T2 ... 6 = T7
+    const d = date.getDay();
     return d === 0 ? 7 : d;
   }
 
@@ -89,8 +99,15 @@ window.MarketAnalytics = (function () {
     for (const [hour, prices] of map.entries()) {
       const min = Math.min(...prices);
       const max = Math.max(...prices);
-      const avg = Math.round(prices.reduce((a, b) => a + b, 0) / prices.length);
-      result.push({ hour, min, avg, max, count: prices.length });
+      const exactAvg = prices.reduce((a, b) => a + b, 0) / prices.length;
+      result.push({
+        hour,
+        min,
+        avg: Math.round(exactAvg),
+        exactAvg,
+        max,
+        count: prices.length,
+      });
     }
     return result.sort((a, b) => a.hour - b.hour);
   }
@@ -127,24 +144,62 @@ window.MarketAnalytics = (function () {
     return result;
   }
 
-  function computeWatchHint(records) {
+  function computeHourlyPeakAndBottom(records) {
     const hourly = buildHourlySummary(records);
     if (hourly.length < 2) {
-      return { hasValidPeakAndBottom: false, bestBuyHour: 0, bestSellHour: 0 };
+      const only = hourly[0] || null;
+      return {
+        hasValidPeakAndBottom: false,
+        bestBuyHour: only ? only.hour : 0,
+        bestSellHour: only ? only.hour : 0,
+        buyAvg: only ? only.exactAvg : 0,
+        sellAvg: only ? only.exactAvg : 0,
+        buyAvgRounded: only ? only.avg : 0,
+        sellAvgRounded: only ? only.avg : 0,
+        buySampleCount: only ? only.count : 0,
+        sellSampleCount: only ? only.count : 0,
+      };
     }
-    let minItem = hourly[0];
-    let maxItem = hourly[0];
-    for (const item of hourly) {
-      if (item.avg < minItem.avg) minItem = item;
-      if (item.avg > maxItem.avg) maxItem = item;
+
+    // Ưu tiên chọn khung giờ có >= 2 mẫu nếu đủ dữ liệu để tránh 1 lần quét nhiễu làm sai đỉnh/đáy
+    const reliableHours = hourly.filter((h) => h.count >= 2);
+    const pool = reliableHours.length >= 2 ? reliableHours : hourly;
+
+    let minItem = pool[0];
+    let maxItem = pool[0];
+    for (const item of pool) {
+      if (item.exactAvg < minItem.exactAvg) minItem = item;
+      if (item.exactAvg > maxItem.exactAvg) maxItem = item;
     }
+
     return {
       hasValidPeakAndBottom: minItem.hour !== maxItem.hour,
       bestBuyHour: minItem.hour,
       bestSellHour: maxItem.hour,
-      minAvg: minItem.avg,
-      maxAvg: maxItem.avg,
+      buyAvg: minItem.exactAvg,
+      sellAvg: maxItem.exactAvg,
+      buyAvgRounded: minItem.avg,
+      sellAvgRounded: maxItem.avg,
+      buySampleCount: minItem.count,
+      sellSampleCount: maxItem.count,
     };
+  }
+
+  function evaluateConfidence(totalSamples, buySamples, sellSamples) {
+    const minHourSamples = Math.min(buySamples, sellSamples);
+    if (
+      totalSamples >= CONFIDENCE_RULES.HIGH_TOTAL_SAMPLES &&
+      minHourSamples >= CONFIDENCE_RULES.HIGH_HOUR_SAMPLES
+    ) {
+      return { level: "HIGH", label: "Cao", rank: 3 };
+    }
+    if (
+      totalSamples >= CONFIDENCE_RULES.MEDIUM_TOTAL_SAMPLES &&
+      minHourSamples >= CONFIDENCE_RULES.MEDIUM_HOUR_SAMPLES
+    ) {
+      return { level: "MEDIUM", label: "Trung bình", rank: 2 };
+    }
+    return { level: "LOW", label: "Thấp", rank: 1 };
   }
 
   function buildAmmoSummaries(allRecords, feePercent) {
@@ -167,8 +222,27 @@ window.MarketAnalytics = (function () {
         prices.reduce((a, b) => a + b, 0) / prices.length,
       );
       const delta = prev ? latest.price - prev.price : 0;
-      const metrics = calculateFeeProfitMetrics(minPrice, maxPrice, feePercent);
       const caliber = recs.find((x) => x.caliber)?.caliber || "";
+
+      const watchHint = computeHourlyPeakAndBottom(recs);
+      const buyRef = watchHint.hasValidPeakAndBottom
+        ? watchHint.buyAvg
+        : minPrice;
+      const sellRef = watchHint.hasValidPeakAndBottom
+        ? watchHint.sellAvg
+        : maxPrice;
+
+      const metricsCfg = calculateFeeProfitMetrics(buyRef, sellRef, feePercent);
+      const metrics13 = calculateFeeProfitMetrics(buyRef, sellRef, 13);
+      const metrics14 = calculateFeeProfitMetrics(buyRef, sellRef, 14);
+
+      const confidence = evaluateConfidence(
+        recs.length,
+        watchHint.buySampleCount,
+        watchHint.sellSampleCount,
+      );
+      const needsCheck =
+        prev !== null && Math.abs(delta) >= PRICE_JUMP_ALERT_THRESHOLD;
 
       list.push({
         ammoName,
@@ -180,9 +254,16 @@ window.MarketAnalytics = (function () {
         maxPrice,
         avgPrice,
         recordCount: recs.length,
-        netSpreadProfit: Math.round(metrics.netProfitPerUnit),
-        roiPercent: metrics.roiPercent,
-        watchHint: computeWatchHint(recs),
+        watchHint,
+        confidence,
+        needsCheck,
+        breakEvenPrice: metricsCfg.breakEvenSellPrice,
+        netSpreadProfit: Math.round(metricsCfg.netProfitPerUnit),
+        roiPercent: metricsCfg.roiPercent,
+        profit13: Math.round(metrics13.netProfitPerUnit),
+        roi13: metrics13.roiPercent,
+        profit14: Math.round(metrics14.netProfitPerUnit),
+        roi14: metrics14.roiPercent,
       });
     }
     return list;
@@ -193,12 +274,22 @@ window.MarketAnalytics = (function () {
     const filtered = allRecords.filter((r) => r.timestamp >= cutoff);
     const summaries = buildAmmoSummaries(filtered, feePercent);
 
+    // Xếp hạng giống App: ưu tiên độ tin cậy (Cao -> Trung bình -> Thấp), rồi tới ROI giảm dần
     const ranked = summaries
-      .filter((s) => s.recordCount >= 2)
-      .sort((a, b) => b.roiPercent - a.roiPercent);
+      .filter((s) => s.recordCount >= 2 && s.watchHint.hasValidPeakAndBottom)
+      .sort((a, b) => {
+        if (b.confidence.rank !== a.confidence.rank) {
+          return b.confidence.rank - a.confidence.rank;
+        }
+        if (b.roiPercent !== a.roiPercent) {
+          return b.roiPercent - a.roiPercent;
+        }
+        return b.netSpreadProfit - a.netSpreadProfit;
+      });
 
     const profitableCount = ranked.filter((s) => s.roiPercent > 0).length;
-    const bestItem = ranked[0] || null;
+    const needsCheckCount = ranked.filter((s) => s.needsCheck).length;
+    const reliableCount = ranked.filter((s) => s.confidence.rank >= 2).length;
     const avgRoi =
       ranked.length > 0
         ? ranked.reduce((acc, s) => acc + s.roiPercent, 0) / ranked.length
@@ -207,8 +298,10 @@ window.MarketAnalytics = (function () {
     return {
       totalRecords: filtered.length,
       distinctCount: summaries.length,
+      rankedCount: ranked.length,
       profitableCount,
-      bestItem,
+      needsCheckCount,
+      reliableCount,
       avgRoi,
       ranked,
     };
@@ -282,7 +375,7 @@ window.MarketAnalytics = (function () {
     calculateFeeProfitMetrics,
     buildHourlySummary,
     buildWeekdaySummary,
-    computeWatchHint,
+    computeWatchHint: computeHourlyPeakAndBottom,
     buildAmmoSummaries,
     analyzeMarketRange,
     buildTimelineData,
