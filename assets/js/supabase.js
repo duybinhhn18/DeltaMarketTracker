@@ -56,10 +56,50 @@ window.SupabaseClient = (function () {
     return cleaned.sort((a, b) => b.timestamp - a.timestamp);
   }
 
+  /**
+   * Lấy dấu mốc cập nhật mới nhất của bảng giá & bảng phân tích (rất nhẹ ~300 bytes)
+   * để tự nhận diện ngay khi Admin vừa upload/xóa dữ liệu trên Database.
+   */
+  async function fetchServerVersion() {
+    const { baseUrl, headers } = getClientConfig();
+    const recEndpoint = `${baseUrl}/rest/v1/ammo_price_records?select=updated_at&order=updated_at.desc&limit=1`;
+    const snapEndpoint = `${baseUrl}/rest/v1/market_analytics_snapshot?select=updated_at&order=updated_at.desc&limit=1`;
+
+    const [recResp, snapResp] = await Promise.all([
+      fetch(recEndpoint, { method: "GET", headers, cache: "no-store" }),
+      fetch(snapEndpoint, { method: "GET", headers, cache: "no-store" }).catch(
+        () => null,
+      ),
+    ]);
+
+    if (!recResp.ok) {
+      const errText = await recResp.text().catch(() => "");
+      throw new Error(
+        `Supabase HTTP ${recResp.status}: ${errText.slice(0, 140)}`,
+      );
+    }
+
+    const recRows = await recResp.json().catch(() => []);
+    const snapRows =
+      snapResp && snapResp.ok ? await snapResp.json().catch(() => []) : [];
+
+    const recTs =
+      Array.isArray(recRows) && recRows[0] && recRows[0].updated_at
+        ? String(recRows[0].updated_at)
+        : "";
+    const snapTs =
+      Array.isArray(snapRows) && snapRows[0] && snapRows[0].updated_at
+        ? String(snapRows[0].updated_at)
+        : "";
+
+    if (!recTs && !snapTs) return "EMPTY";
+    return `${recTs}|${snapTs}`;
+  }
+
   async function fetchAllRecords(lookbackDays = 30) {
     const { baseUrl, headers } = getClientConfig();
     const cutoffMs = Date.now() - lookbackDays * 24 * 60 * 60 * 1000;
-    const records = [];
+    const bySyncId = new Map();
     let offset = 0;
 
     for (let page = 0; page < MAX_PAGES; page++) {
@@ -67,13 +107,17 @@ window.SupabaseClient = (function () {
         "select=sync_id,ammo_name,caliber,price,timestamp_ms,hour_of_day,day_of_week",
         "is_deleted=eq.false",
         `timestamp_ms=gte.${cutoffMs}`,
-        "order=timestamp_ms.desc",
+        "order=timestamp_ms.desc,sync_id.desc",
         `limit=${PAGE_SIZE}`,
         `offset=${offset}`,
       ];
       const endpoint = `${baseUrl}/rest/v1/ammo_price_records?${queryParts.join("&")}`;
 
-      const resp = await fetch(endpoint, { method: "GET", headers });
+      const resp = await fetch(endpoint, {
+        method: "GET",
+        headers,
+        cache: "no-store",
+      });
       if (!resp.ok) {
         const errText = await resp.text().catch(() => "");
         throw new Error(
@@ -83,8 +127,8 @@ window.SupabaseClient = (function () {
 
       const rows = await resp.json();
       for (const r of rows) {
-        if (!r.ammo_name) continue;
-        records.push({
+        if (!r.ammo_name || !r.sync_id) continue;
+        bySyncId.set(r.sync_id, {
           id: r.sync_id,
           ammoName: String(r.ammo_name).trim(),
           caliber: r.caliber ? String(r.caliber) : "",
@@ -99,7 +143,7 @@ window.SupabaseClient = (function () {
       offset += PAGE_SIZE;
     }
 
-    return deduplicateRecords(records);
+    return deduplicateRecords(Array.from(bySyncId.values()));
   }
 
   async function fetchAnalyticsSnapshots() {
@@ -110,7 +154,11 @@ window.SupabaseClient = (function () {
     ];
     const endpoint = `${baseUrl}/rest/v1/market_analytics_snapshot?${queryParts.join("&")}`;
 
-    const resp = await fetch(endpoint, { method: "GET", headers });
+    const resp = await fetch(endpoint, {
+      method: "GET",
+      headers,
+      cache: "no-store",
+    });
     if (!resp.ok) {
       return [];
     }
@@ -130,11 +178,16 @@ window.SupabaseClient = (function () {
       }));
   }
 
-  return { fetchAllRecords, fetchAnalyticsSnapshots, deduplicateRecords };
+  return {
+    fetchServerVersion,
+    fetchAllRecords,
+    fetchAnalyticsSnapshots,
+    deduplicateRecords,
+  };
 })();
 
 /**
- * Lưu bộ nhớ đệm bảng giá + gói phân tích của Admin vào IndexedDB (fallback localStorage).
+ * Lưu bộ nhớ đệm bảng giá + gói phân tích + dấu mốc serverVersion vào IndexedDB (fallback localStorage).
  */
 window.LocalRecordCache = (function () {
   const DB_NAME = "DeltaMarketTrackerCacheDB";
@@ -190,12 +243,13 @@ window.LocalRecordCache = (function () {
       : raw;
   }
 
-  async function save(records, analyticsSnapshots, savedAtMs) {
+  async function save(records, analyticsSnapshots, savedAtMs, serverVersion) {
     const cleanRecords = window.SupabaseClient
       ? window.SupabaseClient.deduplicateRecords(records)
       : records;
     const payload = {
       savedAtMs: savedAtMs || Date.now(),
+      serverVersion: String(serverVersion || ""),
       packed: packRecords(cleanRecords),
       analyticsSnapshots: Array.isArray(analyticsSnapshots)
         ? analyticsSnapshots
@@ -238,6 +292,7 @@ window.LocalRecordCache = (function () {
             ? data.analyticsSnapshots
             : [],
           savedAtMs: Number(data.savedAtMs) || 0,
+          serverVersion: String(data.serverVersion || ""),
         };
       }
     } catch (_) {}
@@ -251,6 +306,7 @@ window.LocalRecordCache = (function () {
             ? raw.analyticsSnapshots
             : [],
           savedAtMs: Number(raw.savedAtMs) || 0,
+          serverVersion: String(raw.serverVersion || ""),
         };
       }
     } catch (_) {}
